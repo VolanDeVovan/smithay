@@ -79,6 +79,7 @@
 //! #       serial: Serial,
 //! #       time: InputTime,
 //! #   ) {}
+//! #   fn key_repeat(&self, seat: &Seat<State>, data: &mut State, key: KeysymHandle<'_>, serial: Serial, time: InputTime) {}
 //! #   fn modifiers(&self, seat: &Seat<State>, data: &mut State, modifiers: ModifiersState, serial: Serial) {}
 //! # }
 //! # impl TouchTarget<State> for Target {
@@ -309,7 +310,7 @@ pub trait TabletSeatTrait<D: TabletSeatHandler> {
 impl<D: SeatHandler + TabletSeatHandler + 'static> TabletSeatTrait<D> for Seat<D> {
     fn tablet_seat(&self) -> TabletSeat<D> {
         let user_data = self.user_data();
-        user_data.get_or_insert(TabletSeat::default).clone()
+        user_data.get_or_insert_threadsafe(TabletSeat::default).clone()
     }
 }
 
@@ -340,6 +341,13 @@ pub trait TabletSeatHandler: SeatHandler + Sized {
 /// advertise available graphics tablets and tools.
 pub struct TabletSeat<D: TabletSeatHandler> {
     pub(crate) arc: Arc<Mutex<Inner<D>>>,
+}
+
+impl<D: TabletSeatHandler> TabletSeat<D> {
+    /// Create a weak reference to this tablet seat
+    pub fn downgrade(&self) -> WeakTabletSeat<D> {
+        WeakTabletSeat(Arc::downgrade(&self.arc))
+    }
 }
 
 impl<D: TabletSeatHandler> Default for TabletSeat<D> {

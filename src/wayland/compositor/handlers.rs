@@ -75,14 +75,7 @@ where
             wl_compositor::Request::CreateSurface { id } => {
                 trace!(id = ?id, "Creating a new wl_surface");
 
-                let surface = data_init.init(
-                    id,
-                    SurfaceUserData {
-                        inner: PrivateSurfaceData::new(),
-                        alive_tracker: Default::default(),
-                        user_state_type: (std::any::TypeId::of::<D>(), std::any::type_name::<D>()),
-                    },
-                );
+                let surface = data_init.init(id, SurfaceUserData::new::<D>());
 
                 state.compositor_state().surfaces.push(surface.clone());
 
@@ -156,6 +149,28 @@ pub struct SurfaceUserData {
     pub(super) user_state_type: (std::any::TypeId, &'static str),
 }
 
+impl SurfaceUserData {
+    fn new<D: 'static>() -> Self {
+        Self {
+            inner: PrivateSurfaceData::new(),
+            alive_tracker: Default::default(),
+            user_state_type: (std::any::TypeId::of::<D>(), std::any::type_name::<D>()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_surface<D: Dispatch<WlSurface, Self> + 'static>(
+        client: &wayland_server::Client,
+        dh: &DisplayHandle,
+    ) -> WlSurface {
+        let surface = client
+            .create_resource::<_, _, D>(dh, 1, Self::new::<D>())
+            .unwrap();
+        PrivateSurfaceData::init(&surface);
+        surface
+    }
+}
+
 impl<D> Dispatch2<WlSurface, D> for SurfaceUserData
 where
     D: Dispatch<WlCallback, GlobalData>,
@@ -210,6 +225,10 @@ where
                 });
             }
             wl_surface::Request::Damage { x, y, width, height } => {
+                if width <= 0 || height <= 0 {
+                    return;
+                }
+
                 let client_scale = state.client_compositor_state(client).client_scale();
                 PrivateSurfaceData::with_states(surface, |states| {
                     states
@@ -302,7 +321,7 @@ where
                 }
             }
             wl_surface::Request::DamageBuffer { x, y, width, height } => {
-                if width < 0 || height < 0 {
+                if width <= 0 || height <= 0 {
                     return;
                 }
 
@@ -390,20 +409,28 @@ where
         let client_scale = state.client_compositor_state(client).client_scale();
 
         match request {
-            wl_region::Request::Add { x, y, width, height } => guard.rects.push((
-                RectangleKind::Add,
-                Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
-                    .to_f64()
-                    .to_logical(client_scale)
-                    .to_i32_round(),
-            )),
-            wl_region::Request::Subtract { x, y, width, height } => guard.rects.push((
-                RectangleKind::Subtract,
-                Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
-                    .to_f64()
-                    .to_logical(client_scale)
-                    .to_i32_round(),
-            )),
+            wl_region::Request::Add { x, y, width, height } => {
+                if width > 0 && height > 0 {
+                    guard.rects.push((
+                        RectangleKind::Add,
+                        Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
+                            .to_f64()
+                            .to_logical(client_scale)
+                            .to_i32_round(),
+                    ));
+                }
+            }
+            wl_region::Request::Subtract { x, y, width, height } => {
+                if width > 0 && height > 0 {
+                    guard.rects.push((
+                        RectangleKind::Subtract,
+                        Rectangle::<i32, Client>::new((x, y).into(), (width, height).into())
+                            .to_f64()
+                            .to_logical(client_scale)
+                            .to_i32_round(),
+                    ));
+                }
+            }
             wl_region::Request::Destroy => {
                 // all is handled by our destructor
             }

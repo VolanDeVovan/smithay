@@ -1,4 +1,4 @@
-use std::{cell::RefCell, fmt};
+use std::{cell::RefCell, fmt, sync::Weak};
 
 use tracing::{instrument, trace, warn};
 use wayland_server::{
@@ -15,7 +15,7 @@ use crate::{
     backend::input::{InputTime, KeyState, Keycode},
     input::{
         Seat, SeatHandler, WeakSeat,
-        keyboard::{KeyboardHandle, KeyboardTarget, KeysymHandle, ModifiersState},
+        keyboard::{KbdRc, KeyboardHandle, KeyboardTarget, KeysymHandle, ModifiersState},
     },
     utils::{HookId, Serial, iter::new_locked_obj_iter_from_vec},
     wayland::{
@@ -73,7 +73,7 @@ where
 
         let guard = self.arc.internal.lock().unwrap();
         if kbd.version() >= 4 {
-            kbd.repeat_info(guard.repeat_rate, guard.repeat_delay);
+            kbd.repeat_info(guard.advertised_repeat_rate(kbd.version()), guard.repeat_delay);
         }
         if let Some((focused, serial)) = guard.focus.as_ref() {
             if focused.same_client_as(&kbd.id()) {
@@ -98,21 +98,23 @@ impl<D: SeatHandler + 'static> KeyboardHandle<D> {
     /// Attempt to retrieve a [`KeyboardHandle`] from an existing resource
     ///
     /// May return `None` for a valid `WlKeyboard` that was created without
-    /// the keyboard capability.
+    /// the keyboard capability, or if capability has since been removed.
     pub fn from_resource(seat: &WlKeyboard) -> Option<Self> {
-        seat.data::<KeyboardUserData<D>>()?.handle.clone()
+        Some(KeyboardHandle {
+            arc: seat.data::<KeyboardUserData<D>>()?.arc.upgrade()?,
+        })
     }
 }
 
 /// User data for keyboard
 pub struct KeyboardUserData<D: SeatHandler> {
-    pub(crate) handle: Option<KeyboardHandle<D>>,
+    pub(crate) arc: Weak<KbdRc<D>>,
 }
 
 impl<D: SeatHandler> fmt::Debug for KeyboardUserData<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyboardUserData")
-            .field("handle", &self.handle)
+            .field("arc", &self.arc)
             .finish()
     }
 }
@@ -134,13 +136,8 @@ where
     }
 
     fn destroyed(&self, _state: &mut D, _client_id: ClientId, keyboard: &WlKeyboard) {
-        if let Some(ref handle) = self.handle {
-            handle
-                .arc
-                .known_kbds
-                .lock()
-                .unwrap()
-                .retain(|k| k.id() != keyboard.id())
+        if let Some(arc) = self.arc.upgrade() {
+            arc.known_kbds.lock().unwrap().retain(|k| k.id() != keyboard.id())
         }
     }
 }
@@ -307,6 +304,27 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for WlSurface {
                 key.raw_code().raw() - 8,
                 state.into(),
             )
+        })
+    }
+
+    fn key_repeat(
+        &self,
+        seat: &Seat<D>,
+        _data: &mut D,
+        key: KeysymHandle<'_>,
+        serial: Serial,
+        time: InputTime,
+    ) {
+        for_each_focused_kbds(seat, self, |kbd| {
+            // Older clients repeat keys themselves
+            if kbd.version() >= 10 {
+                kbd.key(
+                    serial.into(),
+                    time.millis(),
+                    key.raw_code().raw() - 8,
+                    WlKeyState::Repeated,
+                )
+            }
         })
     }
 
